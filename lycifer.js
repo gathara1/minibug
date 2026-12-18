@@ -30,6 +30,7 @@ const commandParser = require('./lib/commandParser');
 const permission = require('./lib/permission');
 const logger = require('./lib/logger');
 const errorHandler = require('./lib/errorHandler');
+const { createBrandedSocket } = require('./lib/branding');
 
 // ============================================
 // CONFIGURATION
@@ -125,7 +126,7 @@ async function handleMessage(message) {
 
         if (!body) return;
 
-        // Check command prefix.
+        // Parse command.
         const parsed = commandParser.parseCommand(
             body,
             config.PREFIX
@@ -137,7 +138,7 @@ async function handleMessage(message) {
 
         if (!command) return;
 
-        // Command permission context.
+        // Permission context.
         const permissionContext = {
             sender,
             senderNumber,
@@ -177,7 +178,7 @@ async function handleMessage(message) {
                 .catch(() => {});
         }
 
-        // Reply helper used by commands.
+        // Branded reply helper.
         const reply = async (text) => {
             return sock.sendMessage(from, {
                 text: String(text)
@@ -186,6 +187,8 @@ async function handleMessage(message) {
             });
         };
 
+        // Command context.
+        // Commands receive the branded socket automatically.
         const context = {
             sock,
             message,
@@ -208,6 +211,7 @@ async function handleMessage(message) {
             }
 
             await command.execute(context);
+
         } catch (error) {
             errorHandler.handleError(
                 error,
@@ -215,15 +219,18 @@ async function handleMessage(message) {
             );
 
             if (config.LOG_ERRORS) {
-                await reply('❌ An error occurred while executing this command.')
-                    .catch(() => {});
+                await reply(
+                    '❌ An error occurred while executing this command.'
+                ).catch(() => {});
             }
+
         } finally {
             if (config.AUTO_TYPING || config.AUTO_RECORDING) {
                 await sock.sendPresenceUpdate('paused', from)
                     .catch(() => {});
             }
         }
+
     } catch (error) {
         errorHandler.handleError(error, 'MESSAGE_HANDLER');
     }
@@ -248,7 +255,8 @@ async function connectWhatsApp() {
             saveCreds
         } = await useMultiFileAuthState(sessionDirectory);
 
-        sock = makeWASocket({
+        // Create the original WhatsApp socket.
+        const rawSock = makeWASocket({
             auth: state,
             logger: baileysLogger,
             browser: ['LYCIFER BUGBOT', 'Chrome', '1.0.0'],
@@ -256,6 +264,15 @@ async function connectWhatsApp() {
             markOnlineOnConnect: true,
             syncFullHistory: false
         });
+
+        // Apply automatic LYCIFER branding.
+        // All command messages sent through this socket
+        // will use the logo and branding.
+        sock = createBrandedSocket(rawSock, {
+            botName: config.BOT_NAME
+        });
+
+        logger.success('LYCIFER branding system activated.');
 
         // Save authentication credentials.
         sock.ev.on('creds.update', saveCreds);
@@ -271,7 +288,11 @@ async function connectWhatsApp() {
 
         // Connection status.
         sock.ev.on('connection.update', async (update) => {
-            const { connection: state, lastDisconnect, qr } = update;
+            const {
+                connection: state,
+                lastDisconnect,
+                qr
+            } = update;
 
             if (qr) {
                 logger.info('Scan the QR code below to connect.');
@@ -283,6 +304,7 @@ async function connectWhatsApp() {
                     });
 
                     console.log(terminalQR);
+
                 } catch (error) {
                     errorHandler.handleError(error, 'QR_GENERATION');
                 }
@@ -300,6 +322,7 @@ async function connectWhatsApp() {
 
                 logger.success('WhatsApp connected successfully.');
                 logger.success(`${config.BOT_NAME} is now online.`);
+                logger.success('LYCIFER branding is active.');
                 logger.info(`Prefix: ${config.PREFIX}`);
                 logger.info(`Mode: ${config.MODE}`);
                 logger.info(`Owner: ${config.OWNER_NUMBER}`);
@@ -375,6 +398,7 @@ async function connectWhatsApp() {
                 });
             });
         }
+
     } finally {
         isStarting = false;
     }
