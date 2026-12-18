@@ -12,7 +12,6 @@ const qrcode = require('qrcode');
 
 const {
     default: makeWASocket,
-    useMultiFileAuthState,
     DisconnectReason
 } = require('@whiskeysockets/baileys');
 
@@ -21,9 +20,9 @@ const {
 // ============================================
 
 const { loadConfig } = require('./lib/configLoader');
-const session = require('./lib/session');
 const connection = require('./lib/connection');
 const database = require('./lib/database');
+const { usePostgresAuthState } = require('./lib/database/authState');
 const commandLoader = require('./lib/commandLoader');
 const commandHandler = require('./lib/commandHandler');
 const commandParser = require('./lib/commandParser');
@@ -146,10 +145,10 @@ async function handleMessage(message) {
             isGroup
         };
 
-        const access = permission.canExecute(
+        // PostgreSQL VIP permission check.
+        const access = await permission.canExecute(
             command,
-            permissionContext,
-            database.premiumStorage
+            permissionContext
         );
 
         if (!access.allowed) {
@@ -248,12 +247,11 @@ async function connectWhatsApp() {
     try {
         logger.info('Preparing WhatsApp connection...');
 
-        const sessionDirectory = session.ensureSessionDirectory();
-
+        // Load WhatsApp authentication from PostgreSQL.
         const {
             state,
             saveCreds
-        } = await useMultiFileAuthState(sessionDirectory);
+        } = await usePostgresAuthState();
 
         // Create the original WhatsApp socket.
         const rawSock = makeWASocket({
@@ -266,19 +264,24 @@ async function connectWhatsApp() {
         });
 
         // Apply automatic LYCIFER branding.
-        // All command messages sent through this socket
-        // will use the logo and branding.
         sock = createBrandedSocket(rawSock, {
             botName: config.BOT_NAME
         });
 
         logger.success('LYCIFER branding system activated.');
+        logger.success('PostgreSQL WhatsApp session storage activated.');
 
-        // Save authentication credentials.
-        sock.ev.on('creds.update', saveCreds);
+        // Save authentication credentials in PostgreSQL.
+        rawSock.ev.on('creds.update', async () => {
+            try {
+                await saveCreds();
+            } catch (error) {
+                errorHandler.handleError(error, 'AUTH_SAVE');
+            }
+        });
 
         // Incoming messages.
-        sock.ev.on('messages.upsert', async ({ messages, type }) => {
+        rawSock.ev.on('messages.upsert', async ({ messages, type }) => {
             if (type !== 'notify') return;
 
             for (const message of messages) {
@@ -287,7 +290,7 @@ async function connectWhatsApp() {
         });
 
         // Connection status.
-        sock.ev.on('connection.update', async (update) => {
+        rawSock.ev.on('connection.update', async (update) => {
             const {
                 connection: state,
                 lastDisconnect,
@@ -323,6 +326,7 @@ async function connectWhatsApp() {
                 logger.success('WhatsApp connected successfully.');
                 logger.success(`${config.BOT_NAME} is now online.`);
                 logger.success('LYCIFER branding is active.');
+                logger.info('WhatsApp authentication is stored in PostgreSQL.');
                 logger.info(`Prefix: ${config.PREFIX}`);
                 logger.info(`Mode: ${config.MODE}`);
                 logger.info(`Owner: ${config.OWNER_NUMBER}`);
@@ -347,7 +351,7 @@ async function connectWhatsApp() {
                 if (isShuttingDown || loggedOut) {
                     if (loggedOut) {
                         logger.error(
-                            'WhatsApp session logged out. Delete the session folder and reconnect using a new QR code.'
+                            'WhatsApp session logged out. A new QR scan is required.'
                         );
                     }
 
@@ -412,10 +416,10 @@ async function startBot() {
     try {
         logger.info('Initializing LYCIFER BUGBOT...');
 
-        // Initialize local databases.
-        database.initializeStorage();
+        // Initialize PostgreSQL database and migrate legacy data.
+        await database.initializeStorage();
 
-        logger.success('Database initialized.');
+        logger.success('PostgreSQL database initialized.');
 
         // Load commands.
         const loaded = commandLoader.loadCommands();
@@ -428,6 +432,10 @@ async function startBot() {
     } catch (error) {
         errorHandler.handleError(error, 'BOT_INITIALIZATION');
         process.exitCode = 1;
+
+        await database.close().catch(closeError => {
+            errorHandler.handleError(closeError, 'DATABASE_SHUTDOWN');
+        });
     }
 }
 
@@ -453,9 +461,20 @@ async function shutdown(signal) {
         errorHandler.handleError(error, 'SHUTDOWN');
     }
 
+    try {
+        await database.close();
+        logger.success('PostgreSQL connection closed.');
+    } catch (error) {
+        errorHandler.handleError(error, 'DATABASE_SHUTDOWN');
+    }
+
     logger.success('LYCIFER BUGBOT stopped.');
     process.exit(0);
 }
+
+// ============================================
+// PROCESS EVENTS
+// ============================================
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
