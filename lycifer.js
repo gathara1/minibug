@@ -22,7 +22,12 @@ const {
 const { loadConfig } = require('./lib/configLoader');
 const connection = require('./lib/connection');
 const database = require('./lib/database');
-const { usePostgresAuthState } = require('./lib/database/authState');
+
+const {
+    usePostgresAuthState,
+    clearPostgresAuthState
+} = require('./lib/database/authState');
+
 const commandLoader = require('./lib/commandLoader');
 const commandHandler = require('./lib/commandHandler');
 const commandParser = require('./lib/commandParser');
@@ -348,13 +353,30 @@ async function connectWhatsApp() {
 
                 sock = null;
 
-                if (isShuttingDown || loggedOut) {
-                    if (loggedOut) {
-                        logger.error(
-                            'WhatsApp session logged out. A new QR scan is required.'
+                // Clear old authentication after a confirmed logout.
+                if (loggedOut) {
+                    try {
+                        await clearPostgresAuthState();
+
+                        logger.success(
+                            'Old WhatsApp authentication cleared from PostgreSQL.'
+                        );
+
+                    } catch (error) {
+                        errorHandler.handleError(
+                            error,
+                            'AUTH_CLEANUP'
                         );
                     }
 
+                    logger.error(
+                        'WhatsApp session logged out. A new QR scan is required.'
+                    );
+
+                    return;
+                }
+
+                if (isShuttingDown) {
                     return;
                 }
 
