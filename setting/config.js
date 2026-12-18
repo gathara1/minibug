@@ -1,34 +1,45 @@
 
 'use strict';
 
-const config = {
-    // Bot identity
-    BOT_NAME: 'LYCIFER BUGBOT',
-    VERSION: '1.0.0',
-    DEVELOPER: 'LYCIFER',
+const baseConfig = require('../setting/config');
 
-    // WhatsApp settings
-    PREFIX: '.',
-    OWNER_NAME: 'LYCIFER',
-    OWNER_NUMBER: process.env.OWNER_NUMBER || '',
+function readBoolean(name, fallback) {
+    const value = process.env[name];
 
-    // Bot appearance
-    MODE: 'public',
-    AUTO_READ: false,
-    AUTO_TYPING: false,
-    AUTO_RECORDING: false,
+    if (value === undefined || value === '') return fallback;
 
-    // Regional settings
-    TIMEZONE: 'Africa/Nairobi',
-    LANGUAGE: 'en',
+    return ['true', '1', 'yes', 'on'].includes(
+        String(value).toLowerCase()
+    );
+}
 
-    // VIP settings
-    VIP_ENABLED: true,
-    VIP_DEFAULT_DURATION: 30,
+function loadConfig() {
+    const config = {
+        ...baseConfig,
+        BOT_NAME: process.env.BOT_NAME || baseConfig.BOT_NAME,
+        PREFIX: process.env.BOT_PREFIX || baseConfig.PREFIX,
+        MODE: process.env.BOT_MODE || baseConfig.MODE,
+        TIMEZONE: process.env.BOT_TIMEZONE || baseConfig.TIMEZONE,
+        OWNER_NUMBER: String(
+            process.env.OWNER_NUMBER || baseConfig.OWNER_NUMBER || ''
+        ).replace(/\D/g, ''),
+        AUTO_READ: readBoolean('AUTO_READ', baseConfig.AUTO_READ),
+        AUTO_TYPING: readBoolean('AUTO_TYPING', baseConfig.AUTO_TYPING),
+        AUTO_RECORDING: readBoolean('AUTO_RECORDING', baseConfig.AUTO_RECORDING),
+        VIP_ENABLED: readBoolean('VIP_ENABLED', baseConfig.VIP_ENABLED),
+        LOG_COMMANDS: readBoolean('LOG_COMMANDS', baseConfig.LOG_COMMANDS),
+        LOG_ERRORS: readBoolean('LOG_ERRORS', baseConfig.LOG_ERRORS)
+    };
 
-    // Logging
-    LOG_COMMANDS: true,
-    LOG_ERRORS: true
-};
+    if (!/^\d{7,15}$/.test(config.OWNER_NUMBER)) {
+        throw new Error('Invalid OWNER_NUMBER configuration.');
+    }
 
-module.exports = config;
+    if (!['public', 'private'].includes(config.MODE)) {
+        throw new Error('Invalid BOT_MODE configuration.');
+    }
+
+    return Object.freeze(config);
+}
+
+module.exports = { loadConfig };
