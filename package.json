@@ -1,3 +1,4 @@
+
 {
   "name": "lycifer-bugbot",
   "version": "1.0.0",
@@ -6,7 +7,7 @@
   "type": "commonjs",
   "scripts": {
     "start": "node lycifer.js",
-    "check": "node --check lib/commandHandler.js && node --check lib/commandLoader.js && node --check lib/permission.js && node --check lib/configLoader.js"
+    "check": "node --check lycifer.js && node --check lib/commandHandler.js && node --check lib/commandLoader.js && node --check lib/permission.js && node --check lib/configLoader.js"
   },
   "engines": {
     "node": "22.x"
@@ -17,6 +18,7 @@
     "chalk": "^4.1.2",
     "dotenv": "^16.4.7",
     "moment-timezone": "^0.5.46",
+    "pg": "^8.13.1",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4"
   }
