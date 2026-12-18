@@ -1,4 +1,3 @@
-
 'use strict';
 
 module.exports = {
@@ -10,22 +9,26 @@ module.exports = {
     // Command settings
     PREFIX: '.',
 
-    // Bot operating mode: public or private
+    // Bot operating mode
     MODE: 'public',
 
-    // Owner WhatsApp number (international format, digits only)
-    OWNER_NUMBER: process.env.OWNER_NUMBER || '',
+    // Owner WhatsApp number
+    OWNER_NUMBER: '254735638957',
 
-    // Time settings
+    // Timezone
     TIMEZONE: 'Africa/Nairobi',
+
+    // Session settings
+    SESSION_DIR: './session',
 
     // Automatic features
     AUTO_READ: false,
     AUTO_TYPING: true,
     AUTO_RECORDING: false,
 
-    // Premium settings
+    // VIP / Premium settings
     VIP_ENABLED: true,
+    VIP_DEFAULT_DURATION: 30,
 
     // Logging
     LOG_COMMANDS: true,
