@@ -1,6 +1,14 @@
+
 'use strict';
 
+// ============================================
+// LYCIFER BUGBOT - MAIN STARTUP
+// ============================================
+
 require('dotenv').config();
+
+const pino = require('pino');
+const qrcode = require('qrcode');
 
 const {
     default: makeWASocket,
@@ -8,72 +16,293 @@ const {
     DisconnectReason
 } = require('@whiskeysockets/baileys');
 
+// ============================================
+// PROJECT MODULES
+// ============================================
+
 const { loadConfig } = require('./lib/configLoader');
+const session = require('./lib/session');
+const connection = require('./lib/connection');
+const database = require('./lib/database');
+const commandLoader = require('./lib/commandLoader');
+const commandHandler = require('./lib/commandHandler');
+const commandParser = require('./lib/commandParser');
+const permission = require('./lib/permission');
+const logger = require('./lib/logger');
+const errorHandler = require('./lib/errorHandler');
+
+// ============================================
+// CONFIGURATION
+// ============================================
+
 const config = loadConfig();
 
-process.env.SESSION_DIR = config.SESSION_DIR;
+const baileysLogger = pino({
+    level: 'silent'
+});
 
-const logger = require('./lib/logger');
-const database = require('./lib/database');
-const connection = require('./lib/connection');
-const session = require('./lib/session');
-const permission = require('./lib/permission');
-const { parseCommand } = require('./lib/commandParser');
-const { loadCommands } = require('./lib/commandLoader');
-const commandHandler = require('./lib/commandHandler');
+let sock = null;
+let isStarting = false;
+let isShuttingDown = false;
 
-let sock;
-let starting = false;
+// ============================================
+// MESSAGE UTILITIES
+// ============================================
 
-function getMessageText(message) {
-    const msg = message.message || {};
+function unwrapMessage(message) {
+    if (!message) return {};
 
-    return (
-        msg.conversation ||
-        msg.extendedTextMessage?.text ||
-        msg.imageMessage?.caption ||
-        msg.videoMessage?.caption ||
-        msg.documentMessage?.caption ||
-        ''
-    );
+    const wrappers = [
+        'ephemeralMessage',
+        'viewOnceMessage',
+        'viewOnceMessageV2',
+        'viewOnceMessageV2Extension',
+        'documentWithCaptionMessage'
+    ];
+
+    for (const wrapper of wrappers) {
+        if (message[wrapper]?.message) {
+            return unwrapMessage(message[wrapper].message);
+        }
+    }
+
+    return message;
 }
 
-async function startBot() {
-    if (starting) return;
-    starting = true;
+function getMessageText(message) {
+    const content = unwrapMessage(message?.message);
+
+    if (!content) return '';
+
+    return (
+        content.conversation ||
+        content.extendedTextMessage?.text ||
+        content.imageMessage?.caption ||
+        content.videoMessage?.caption ||
+        content.documentMessage?.caption ||
+        content.buttonsResponseMessage?.selectedButtonId ||
+        content.listResponseMessage?.singleSelectReply?.selectedRowId ||
+        content.templateButtonReplyMessage?.selectedId ||
+        content.interactiveResponseMessage?.body?.text ||
+        ''
+    ).trim();
+}
+
+// ============================================
+// COMMAND EXECUTION
+// ============================================
+
+async function handleMessage(message) {
+    try {
+        if (!message || !message.message || message.key?.fromMe) {
+            return;
+        }
+
+        const from = message.key?.remoteJid;
+
+        if (!from || from === 'status@broadcast') {
+            return;
+        }
+
+        if (!sock) return;
+
+        const isGroup = from.endsWith('@g.us');
+
+        const sender = isGroup
+            ? message.key.participant
+            : from;
+
+        const senderNumber = sender
+            ? sender.split('@')[0].split(':')[0].replace(/\D/g, '')
+            : '';
+
+        // Automatically mark messages as read.
+        if (config.AUTO_READ) {
+            await sock.readMessages([message.key]).catch(() => {});
+        }
+
+        const body = getMessageText(message);
+
+        if (!body) return;
+
+        // Check command prefix.
+        const parsed = commandParser.parseCommand(
+            body,
+            config.PREFIX
+        );
+
+        if (!parsed) return;
+
+        const command = commandHandler.getCommand(parsed.command);
+
+        if (!command) return;
+
+        // Command permission context.
+        const permissionContext = {
+            sender,
+            senderNumber,
+            from,
+            isGroup
+        };
+
+        const access = permission.canExecute(
+            command,
+            permissionContext,
+            database.premiumStorage
+        );
+
+        if (!access.allowed) {
+            await sock.sendMessage(from, {
+                text: `⛔ ${access.reason}`
+            }, {
+                quoted: message
+            });
+
+            return;
+        }
+
+        if (config.LOG_COMMANDS) {
+            logger.info(
+                `Command: ${config.PREFIX}${parsed.command}`,
+                `Sender: ${senderNumber || sender}`
+            );
+        }
+
+        // Presence indicators.
+        if (config.AUTO_TYPING) {
+            await sock.sendPresenceUpdate('composing', from)
+                .catch(() => {});
+        } else if (config.AUTO_RECORDING) {
+            await sock.sendPresenceUpdate('recording', from)
+                .catch(() => {});
+        }
+
+        // Reply helper used by commands.
+        const reply = async (text) => {
+            return sock.sendMessage(from, {
+                text: String(text)
+            }, {
+                quoted: message
+            });
+        };
+
+        const context = {
+            sock,
+            message,
+            from,
+            sender,
+            senderNumber,
+            isGroup,
+            pushName: message.pushName || 'User',
+            command: parsed.command,
+            args: parsed.args,
+            text: parsed.text,
+            reply
+        };
+
+        try {
+            if (config.REPLY_DELAY > 0) {
+                await new Promise(resolve =>
+                    setTimeout(resolve, config.REPLY_DELAY)
+                );
+            }
+
+            await command.execute(context);
+        } catch (error) {
+            errorHandler.handleError(
+                error,
+                `COMMAND:${command.name}`
+            );
+
+            if (config.LOG_ERRORS) {
+                await reply('❌ An error occurred while executing this command.')
+                    .catch(() => {});
+            }
+        } finally {
+            if (config.AUTO_TYPING || config.AUTO_RECORDING) {
+                await sock.sendPresenceUpdate('paused', from)
+                    .catch(() => {});
+            }
+        }
+    } catch (error) {
+        errorHandler.handleError(error, 'MESSAGE_HANDLER');
+    }
+}
+
+// ============================================
+// WHATSAPP CONNECTION
+// ============================================
+
+async function connectWhatsApp() {
+    if (isStarting || isShuttingDown) return;
+
+    isStarting = true;
 
     try {
-        logger.info('Starting LYCIFER BUGBOT...');
+        logger.info('Preparing WhatsApp connection...');
 
-        database.initializeStorage();
-        session.ensureSessionDirectory();
-        loadCommands();
+        const sessionDirectory = session.ensureSessionDirectory();
 
-        const { state, saveCreds } =
-            await useMultiFileAuthState(session.getSessionDirectory());
+        const {
+            state,
+            saveCreds
+        } = await useMultiFileAuthState(sessionDirectory);
 
         sock = makeWASocket({
             auth: state,
-            logger: require('pino')({ level: 'silent' }),
+            logger: baileysLogger,
             browser: ['LYCIFER BUGBOT', 'Chrome', '1.0.0'],
-            markOnlineOnConnect: false
+            printQRInTerminal: false,
+            markOnlineOnConnect: true,
+            syncFullHistory: false
         });
 
+        // Save authentication credentials.
         sock.ev.on('creds.update', saveCreds);
 
+        // Incoming messages.
+        sock.ev.on('messages.upsert', async ({ messages, type }) => {
+            if (type !== 'notify') return;
+
+            for (const message of messages) {
+                await handleMessage(message);
+            }
+        });
+
+        // Connection status.
         sock.ev.on('connection.update', async (update) => {
             const { connection: state, lastDisconnect, qr } = update;
 
             if (qr) {
-                logger.info('Scan the QR code in your terminal to connect.');
-                require('qrcode-terminal').generate(qr, { small: true });
+                logger.info('Scan the QR code below to connect.');
+
+                try {
+                    const terminalQR = await qrcode.toString(qr, {
+                        type: 'terminal',
+                        small: true
+                    });
+
+                    console.log(terminalQR);
+                } catch (error) {
+                    errorHandler.handleError(error, 'QR_GENERATION');
+                }
+            }
+
+            if (state === 'connecting') {
+                connection.setConnectionState('connecting');
+                logger.info('Connecting to WhatsApp...');
             }
 
             if (state === 'open') {
                 connection.setConnectionState('connected');
-                connection.resetReconnectAttempts();
                 connection.clearReconnect();
-                logger.success('LYCIFER BUGBOT connected to WhatsApp.');
+                connection.resetReconnectAttempts();
+
+                logger.success('WhatsApp connected successfully.');
+                logger.success(`${config.BOT_NAME} is now online.`);
+                logger.info(`Prefix: ${config.PREFIX}`);
+                logger.info(`Mode: ${config.MODE}`);
+                logger.info(`Owner: ${config.OWNER_NUMBER}`);
             }
 
             if (state === 'close') {
@@ -82,105 +311,141 @@ async function startBot() {
                 const statusCode =
                     lastDisconnect?.error?.output?.statusCode;
 
-                if (statusCode === DisconnectReason.loggedOut) {
-                    logger.error('WhatsApp session logged out. Scan a new QR code.');
+                const loggedOut =
+                    statusCode === DisconnectReason.loggedOut;
+
+                logger.warn(
+                    'WhatsApp connection closed.',
+                    `Status: ${statusCode || 'Unknown'}`
+                );
+
+                sock = null;
+
+                if (isShuttingDown || loggedOut) {
+                    if (loggedOut) {
+                        logger.error(
+                            'WhatsApp session logged out. Delete the session folder and reconnect using a new QR code.'
+                        );
+                    }
+
                     return;
                 }
 
-                if (config.AUTO_RECONNECT) {
-                    const attempts = connection.getReconnectAttempts();
-
-                    if (attempts >= config.MAX_RECONNECT_ATTEMPTS) {
-                        logger.error('Maximum reconnect attempts reached.');
-                        return;
-                    }
-
-                    logger.warn('Connection closed. Reconnecting...');
-                    connection.scheduleReconnect(() => {
-                        starting = false;
-                        startBot();
-                    });
-                } else {
-                    logger.warn('Automatic reconnect is disabled.');
+                if (!config.AUTO_RECONNECT) {
+                    logger.warn('Automatic reconnection is disabled.');
+                    return;
                 }
-            }
-        });
 
-        sock.ev.on('messages.upsert', async ({ messages, type }) => {
-            if (type !== 'notify') return;
+                if (
+                    connection.getReconnectAttempts() >=
+                    config.MAX_RECONNECT_ATTEMPTS
+                ) {
+                    logger.error('Maximum reconnection attempts reached.');
+                    return;
+                }
 
-            for (const message of messages) {
-                try {
-                    if (!message.message || message.key.fromMe) continue;
+                const delay = connection.scheduleReconnect(() => {
+                    connectWhatsApp().catch(error => {
+                        errorHandler.handleError(error, 'RECONNECT');
+                    });
+                });
 
-                    const from = message.key.remoteJid;
-                    if (!from || from === 'status@broadcast') continue;
-
-                    const text = getMessageText(message);
-                    const parsed = parseCommand(text, config.PREFIX);
-
-                    if (!parsed) continue;
-
-                    const command = commandHandler.getCommand(parsed.command);
-                    if (!command) continue;
-
-                    const sender = message.key.participant || from;
-                    const senderNumber = sender.split('@')[0].split(':')[0];
-
-                    const context = {
-                        sock,
-                        message,
-                        from,
-                        sender,
-                        senderNumber,
-                        args: parsed.args,
-                        text: parsed.text,
-                        reply: (replyText) =>
-                            sock.sendMessage(from, {
-                                text: String(replyText)
-                            }, { quoted: message })
-                    };
-
-                    const access = permission.canExecute(
-                        command,
-                        context,
-                        database.premiumStorage
+                if (delay) {
+                    logger.warn(
+                        `Reconnecting in ${Math.ceil(delay / 1000)} seconds...`
                     );
-
-                    if (!access.allowed) {
-                        await context.reply(`⛔ ${access.reason}`);
-                        continue;
-                    }
-
-                    if (config.LOG_COMMANDS) {
-                        logger.info(`Command: ${config.PREFIX}${parsed.command}`);
-                    }
-
-                    await command.execute(context);
-                } catch (error) {
-                    if (config.LOG_ERRORS) {
-                        logger.error('Command execution failed:', error);
-                    }
                 }
             }
         });
 
     } catch (error) {
-        starting = false;
-        logger.error('Bot startup failed:', error);
-        throw error;
+        connection.setConnectionState('disconnected');
+
+        errorHandler.handleError(error, 'WHATSAPP_STARTUP');
+
+        if (
+            !isShuttingDown &&
+            config.AUTO_RECONNECT &&
+            connection.getReconnectAttempts() <
+                config.MAX_RECONNECT_ATTEMPTS
+        ) {
+            connection.scheduleReconnect(() => {
+                connectWhatsApp().catch(err => {
+                    errorHandler.handleError(err, 'RECONNECT');
+                });
+            });
+        }
+    } finally {
+        isStarting = false;
     }
 }
 
+// ============================================
+// INITIALIZE BOT
+// ============================================
+
+async function startBot() {
+    try {
+        logger.info('Initializing LYCIFER BUGBOT...');
+
+        // Initialize local databases.
+        database.initializeStorage();
+
+        logger.success('Database initialized.');
+
+        // Load commands.
+        const loaded = commandLoader.loadCommands();
+
+        logger.success(`${loaded} command(s) loaded.`);
+
+        // Start WhatsApp.
+        await connectWhatsApp();
+
+    } catch (error) {
+        errorHandler.handleError(error, 'BOT_INITIALIZATION');
+        process.exitCode = 1;
+    }
+}
+
+// ============================================
+// SHUTDOWN
+// ============================================
+
+async function shutdown(signal) {
+    if (isShuttingDown) return;
+
+    isShuttingDown = true;
+
+    logger.warn(`Received ${signal}. Shutting down...`);
+
+    connection.clearReconnect();
+    connection.setConnectionState('disconnected');
+
+    try {
+        if (sock?.ws) {
+            sock.ws.close();
+        }
+    } catch (error) {
+        errorHandler.handleError(error, 'SHUTDOWN');
+    }
+
+    logger.success('LYCIFER BUGBOT stopped.');
+    process.exit(0);
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+
 process.on('unhandledRejection', error => {
-    logger.error('Unhandled promise rejection:', error);
+    errorHandler.handleError(error, 'UNHANDLED_REJECTION');
 });
 
 process.on('uncaughtException', error => {
-    logger.error('Uncaught exception:', error);
+    errorHandler.handleError(error, 'UNCAUGHT_EXCEPTION');
 });
 
-startBot().catch(error => {
-    logger.error('Unable to start bot:', error);
-    process.exitCode = 1;
-});
+// ============================================
+// START
+// ============================================
+
+startBot();
