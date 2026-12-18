@@ -1,45 +1,40 @@
 
 'use strict';
 
-const baseConfig = require('../setting/config');
+module.exports = {
+    // Bot identity
+    BOT_NAME: 'LYCIFER BUGBOT',
+    OWNER_NAME: 'LYCIFER',
+    VERSION: '1.0.0',
 
-function readBoolean(name, fallback) {
-    const value = process.env[name];
+    // Command settings
+    PREFIX: '.',
 
-    if (value === undefined || value === '') return fallback;
+    // Bot operating mode: public or private
+    MODE: 'public',
 
-    return ['true', '1', 'yes', 'on'].includes(
-        String(value).toLowerCase()
-    );
-}
+    // Owner WhatsApp number (international format, digits only)
+    OWNER_NUMBER: process.env.OWNER_NUMBER || '',
 
-function loadConfig() {
-    const config = {
-        ...baseConfig,
-        BOT_NAME: process.env.BOT_NAME || baseConfig.BOT_NAME,
-        PREFIX: process.env.BOT_PREFIX || baseConfig.PREFIX,
-        MODE: process.env.BOT_MODE || baseConfig.MODE,
-        TIMEZONE: process.env.BOT_TIMEZONE || baseConfig.TIMEZONE,
-        OWNER_NUMBER: String(
-            process.env.OWNER_NUMBER || baseConfig.OWNER_NUMBER || ''
-        ).replace(/\D/g, ''),
-        AUTO_READ: readBoolean('AUTO_READ', baseConfig.AUTO_READ),
-        AUTO_TYPING: readBoolean('AUTO_TYPING', baseConfig.AUTO_TYPING),
-        AUTO_RECORDING: readBoolean('AUTO_RECORDING', baseConfig.AUTO_RECORDING),
-        VIP_ENABLED: readBoolean('VIP_ENABLED', baseConfig.VIP_ENABLED),
-        LOG_COMMANDS: readBoolean('LOG_COMMANDS', baseConfig.LOG_COMMANDS),
-        LOG_ERRORS: readBoolean('LOG_ERRORS', baseConfig.LOG_ERRORS)
-    };
+    // Time settings
+    TIMEZONE: 'Africa/Nairobi',
 
-    if (!/^\d{7,15}$/.test(config.OWNER_NUMBER)) {
-        throw new Error('Invalid OWNER_NUMBER configuration.');
-    }
+    // Automatic features
+    AUTO_READ: false,
+    AUTO_TYPING: true,
+    AUTO_RECORDING: false,
 
-    if (!['public', 'private'].includes(config.MODE)) {
-        throw new Error('Invalid BOT_MODE configuration.');
-    }
+    // Premium settings
+    VIP_ENABLED: true,
 
-    return Object.freeze(config);
-}
+    // Logging
+    LOG_COMMANDS: true,
+    LOG_ERRORS: true,
 
-module.exports = { loadConfig };
+    // Message settings
+    REPLY_DELAY: 1000,
+
+    // Connection settings
+    AUTO_RECONNECT: true,
+    MAX_RECONNECT_ATTEMPTS: 10
+};
